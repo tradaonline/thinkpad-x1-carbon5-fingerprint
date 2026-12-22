@@ -1,0 +1,6 @@
+# Bỏ qua log, cache và file tạo ra khi chạy script
+__pycache__/
+*.pyc
+*.log
+*.bak-fprintd-*
+bak-fprintd-*/
