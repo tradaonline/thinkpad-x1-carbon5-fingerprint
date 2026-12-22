@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""USB-reset cảm biến vân tay 138a:0097 để xoá phiên TLS cũ còn treo.
+"""USB-reset the 138a:0097 fingerprint sensor to clear a stale TLS session.
 
-Dùng khi service báo lỗi rác/timeout (vd get_flash_info trả 5324,
-'Unexpected TLS version 4 0') sau một lần init dở dang.
-Chạy bằng root:  sudo python3 patches/usb_reset.py [pid-hex]
+Use when the daemon reports garbage responses/timeouts (e.g.
+get_flash_info returning 5324, or 'Unexpected TLS version 4 0')
+after a half-finished init attempt.
+Run as root:  sudo python3 patches/usb_reset.py [pid-hex]
 """
 
 import sys
@@ -17,10 +18,10 @@ def main() -> int:
         pid = int(sys.argv[1], 16)
     dev = usb.core.find(idVendor=0x138a, idProduct=pid)
     if dev is None:
-        print(f"Không tìm thấy thiết bị 138a:{pid:04x}", file=sys.stderr)
+        print(f"Device 138a:{pid:04x} not found", file=sys.stderr)
         return 1
     dev.reset()
-    print(f"Đã USB-reset thiết bị 138a:{pid:04x}. Đợi vài giây để re-enumerate.")
+    print(f"USB-reset done for 138a:{pid:04x}. Wait a few seconds for re-enumeration.")
     return 0
 
 

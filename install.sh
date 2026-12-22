@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Cài đặt driver vân tay ThinkPad X1 Carbon Gen 5 (138a:0097) trên Arch-based.
+# Install fingerprint support for the ThinkPad X1 Carbon Gen 5 (138a:0097)
+# on Arch-based distributions using the maintained python-validity stack.
 #
-# Cách chạy (bằng user thường trong terminal, script tự gọi sudo):
-#   ./install.sh [--user <name>] [--finger <tên-ngón>] [--force-reset]
+# Run as your normal user in a terminal (the script calls sudo itself):
+#   ./install.sh [--user <name>] [--finger <finger-name>] [--force-reset]
 #                [--skip-enroll] [--skip-verify] [--skip-pam] [--dry-run]
 set -euo pipefail
 
@@ -17,16 +18,16 @@ DRY_RUN=0
 
 usage() {
     cat <<'EOF'
-Sử dụng: ./install.sh [tuỳ chọn]
+Usage: ./install.sh [options]
 
-  --user <username>   Tài khoản sẽ enroll vân tay (mặc định: $SUDO_USER/$USER)
-  --finger <name>     Ngón tay enroll (mặc định: right-index-finger)
-  --force-reset       Factory-reset chip vân tay dù thiết bị có vẻ đã pair
-  --skip-enroll       Bỏ qua enroll ngón tay
-  --skip-verify       Bỏ qua bước kiểm tra verify
-  --skip-pam          Không sửa cấu hình PAM
-  --dry-run           Chỉ kiểm tra + in kế hoạch, không thay đổi hệ thống
-  -h, --help          Hiện trợ giúp này
+  --user <username>   Account to enroll the finger for (default: $SUDO_USER/$USER)
+  --finger <name>     Finger to enroll (default: right-index-finger)
+  --force-reset       Factory-reset the sensor chip even if it looks paired
+  --skip-enroll       Skip fingerprint enrollment
+  --skip-verify       Skip the touch-to-verify test
+  --skip-pam          Do not modify PAM configuration
+  --dry-run           Only check + print the plan, change nothing
+  -h, --help          Show this help
 EOF
 }
 
@@ -40,15 +41,15 @@ while [[ $# -gt 0 ]]; do
         --skip-pam)    SKIP_PAM=1; shift ;;
         --dry-run)     DRY_RUN=1; shift ;;
         -h|--help)     usage; exit 0 ;;
-        *) echo "Tuỳ chọn không rõ: $1" >&2; usage >&2; exit 2 ;;
+        *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
     esac
 done
 
 log()  { printf '\n==> %s\n' "$*"; }
 info() { printf '    %s\n' "$*"; }
-die()  { printf 'LỖI: %s\n' "$*" >&2; exit 1; }
+die()  { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
-# Chạy lệnh thay đổi hệ thống; tôn trọng --dry-run.
+# Run a system-changing command, honouring --dry-run.
 run() {
     if [[ $DRY_RUN -eq 1 ]]; then
         printf '    [dry-run] %s\n' "$*"
@@ -65,21 +66,21 @@ sudo_run() {
 }
 
 [[ -n "$TARGET_USER" && "$TARGET_USER" != "root" ]] \
-    || die "Chưa rõ user đích. Chạy bằng user thường, hoặc thêm --user <username>."
+    || die "Target user is not clear. Run as your normal user, or pass --user <username>."
 
-command -v pacman >/dev/null 2>&1 || die "Script này dành cho Arch-based (pacman)."
+command -v pacman >/dev/null 2>&1 || die "This script targets Arch-based distributions (pacman)."
 
-# ---------------------------------------------------------------- kiểm tra đầu
-log "Kiểm tra thiết bị"
-command -v lsusb >/dev/null 2>&1 || die "Thiếu usbutils (sudo pacman -S usbutils)."
+# ------------------------------------------------------------- initial checks
+log "Checking the device"
+command -v lsusb >/dev/null 2>&1 || die "usbutils is missing (sudo pacman -S usbutils)."
 USB_OUT="$(lsusb 2>/dev/null || true)"
 grep -q '138a:0097' <<<"$USB_OUT" \
-    || die "Không thấy cảm biến 138a:0097. Kết quả lsusb hiện tại:"$'\n'"$USB_OUT"
-info "Đã thấy cảm biến 138a:0097."
+    || die "Fingerprint sensor 138a:0097 not found. Current lsusb output:"$'\n'"$USB_OUT"
+info "Found the 138a:0097 fingerprint sensor."
 
-# Thiết bị đã dùng được chưa? (chỉ kiểm tra đọc, an toàn mọi lúc)
-# Lưu output vào biến trước khi grep: với pipefail, `cmd | grep -q`
-# có thể fail vì SIGPIPE khi grep đóng pipe sớm.
+# Is the device already usable? (read-only check, always safe)
+# Capture output into a variable before grepping: with pipefail,
+# `cmd | grep -q` can fail spuriously on SIGPIPE when grep exits early.
 fprintd_list_output() {
     timeout 15 fprintd-list "$TARGET_USER" 2>/dev/null || true
 }
@@ -90,49 +91,49 @@ if command -v fprintd-list >/dev/null 2>&1; then
     fi
 fi
 if [[ $DEVICE_READY -eq 1 ]]; then
-    info "Thiết bị có vẻ đã pair và hoạt động — mặc định sẽ KHÔNG factory-reset."
+    info "Device appears already paired and working — will NOT factory-reset by default."
 else
-    info "Thiết bị chưa dùng được — sẽ factory-reset + pair trong quá trình cài."
+    info "Device is not usable yet — will factory-reset + pair it during installation."
 fi
 
 if [[ $DRY_RUN -eq 1 ]]; then
     cat <<EOF
 
-Kế hoạch cài đặt cho user "$TARGET_USER" (ngón: $FINGER):
+Installation plan for user "$TARGET_USER" (finger: $FINGER):
   1. sudo -v
-  2. Gỡ gói fprintd chính thức nếu có (xung đột với fprintd-clients)
-  3. Cài AUR: python-validity (+ open-fprintd, fprintd-clients-git)
-  4. Stop + mask tạm thời python3-validity, vá USB: patches/patch_usb.py
-  5. Factory-reset chip + tải firmware + USB-reset   (force-reset=$FORCE_RESET, device-ready=$DEVICE_READY)
-  6. Unmask + start python3-validity, chờ đăng ký thiết bị
-  7. Enroll ngón "$FINGER" cho $TARGET_USER        (skip-enroll=$SKIP_ENROLL)
-  8. Verify thử bằng 1 lần chạm                     (skip-verify=$SKIP_VERIFY)
-  9. Vá PAM cho sudo/sddm/login                     (skip-pam=$SKIP_PAM)
- 10. Bật service resume/suspend
+  2. Remove the stock fprintd package if present (conflicts with fprintd-clients)
+  3. Install AUR packages: python-validity (+ open-fprintd, fprintd-clients-git)
+  4. Stop + temporarily mask python3-validity, apply USB fix: patches/patch_usb.py
+  5. Factory-reset chip + download firmware + USB-reset   (force-reset=$FORCE_RESET, device-ready=$DEVICE_READY)
+  6. Unmask + start python3-validity, wait for the device to register
+  7. Enroll finger "$FINGER" for $TARGET_USER            (skip-enroll=$SKIP_ENROLL)
+  8. Touch-to-verify test                                 (skip-verify=$SKIP_VERIFY)
+  9. Configure PAM for sudo/sddm/login                    (skip-pam=$SKIP_PAM)
+ 10. Enable resume/suspend helper services
 
-Chạy lại không có --dry-run để thực thi thật.
+Re-run without --dry-run to perform the real installation.
 EOF
     exit 0
 fi
 
-# ------------------------------------------------------------------- bắt đầu cài
-sudo -v   # hỏi mật khẩu sudo một lần trong terminal, dùng chung timestamp
+# --------------------------------------------------------------- installation
+sudo -v   # prompt for the sudo password once in the terminal, share the timestamp
 
-log "1/9 Gỡ fprintd chính thức nếu có"
+log "1/9 Removing the stock fprintd package if present"
 if pacman -Q fprintd >/dev/null 2>&1; then
     sudo_run pacman -Rns --noconfirm fprintd
 else
-    info "Không có gói fprintd chính thức, bỏ qua."
+    info "No stock fprintd package installed, skipping."
 fi
 
-log "2/9 Cài python-validity (AUR) + open-fprintd + fprintd-clients"
+log "2/9 Installing python-validity (AUR) + open-fprintd + fprintd-clients"
 AUR_HELPER=""
 if command -v yay >/dev/null 2>&1; then
     AUR_HELPER="yay"
 elif command -v paru >/dev/null 2>&1; then
     AUR_HELPER="paru"
 else
-    die "Chưa có AUR helper. Cài yay/paru trước, hoặc tự cài tay rồi chạy lại."
+    die "No AUR helper found. Install yay/paru first, or install the stack manually and re-run."
 fi
 
 install_via_helper_or_cache() {
@@ -140,7 +141,7 @@ install_via_helper_or_cache() {
     if "$AUR_HELPER" -S --noconfirm --needed "$pkg"; then
         return 0
     fi
-    info "Helper lỗi khi cài $pkg — thử cài gói đã build sẵn trong cache..."
+    info "AUR helper failed for $pkg — trying the already-built packages from its cache..."
     local cache_dirs=("$HOME/.cache/yay/$pkg" "$HOME/.cache/paru/clone/$pkg")
     local built=()
     local d
@@ -150,35 +151,35 @@ install_via_helper_or_cache() {
         built=($(compgen -G "$d/*.pkg.tar.zst" || true))
         [[ ${#built[@]} -gt 0 ]] && break
     done
-    [[ ${#built[@]} -gt 0 ]] || die "Không tìm thấy gói đã build cho $pkg trong cache của $AUR_HELPER."
+    [[ ${#built[@]} -gt 0 ]] || die "No built package for $pkg found in the $AUR_HELPER cache."
     sudo pacman -U --noconfirm "${built[@]}"
 }
 
 install_via_helper_or_cache python-validity
 
-log "3/9 Dừng + mask tạm thời python3-validity, vá USB"
+log "3/9 Stopping + temporarily masking python3-validity, applying the USB fix"
 sudo_run systemctl stop python3-validity || true
 sudo_run systemctl mask --runtime python3-validity || true
 sudo_run python3 "$SCRIPT_DIR/patches/patch_usb.py"
 
-log "4/9 Factory-reset + tải firmware (nếu cần)"
+log "4/9 Factory-reset + firmware download (if needed)"
 if [[ $FORCE_RESET -eq 1 || $DEVICE_READY -eq 0 ]]; then
     if [[ -t 0 ]]; then
-        read -r -p "Chip vân tay sẽ bị factory-reset (xoá mọi ngón đã lưu trên chip). Gõ 'yes' để tiếp tục: " ans
-        [[ "$ans" == "yes" ]] || die "Đã huỷ bởi người dùng."
+        read -r -p "The fingerprint chip will be factory-reset (erasing all fingers stored on it). Type 'yes' to continue: " ans
+        [[ "$ans" == "yes" ]] || die "Aborted by the user."
     fi
     sudo_run mkdir -p /var/run/python-validity
-    # Service đang mask nên không đua với lệnh này.
+    # The service is masked, so it cannot race the steps below.
     sudo_run python3 /usr/share/python-validity/playground/factory-reset.py
     sleep 3
     sudo_run validity-sensors-firmware
     sudo_run python3 "$SCRIPT_DIR/patches/usb_reset.py"
     sleep 2
 else
-    info "Thiết bị đã pair sẵn, bỏ qua factory-reset và tải firmware."
+    info "Device is already paired, skipping factory-reset and firmware download."
 fi
 
-log "5/9 Khởi động python3-validity và chờ thiết bị đăng ký"
+log "5/9 Starting python3-validity and waiting for the device to register"
 sudo_run systemctl unmask --runtime python3-validity || true
 sudo_run systemctl reset-failed python3-validity || true
 sudo_run systemctl start python3-validity
@@ -192,51 +193,51 @@ for _ in $(seq 1 30); do
     sleep 2
 done
 if [[ $DEVICE_OK -ne 1 ]]; then
-    die "Thiết bị chưa đăng ký được. Xem log: sudo journalctl -u python3-validity -n 100 --no-pager (mục Khắc phục sự cố trong README.md)."
+    die "The device did not register. Check: sudo journalctl -u python3-validity -n 100 --no-pager (see Troubleshooting in README.md)."
 fi
-info "Thiết bị đã sẵn sàng."
+info "Device is ready."
 
-log "6/9 Enroll ngón $FINGER cho $TARGET_USER"
+log "6/9 Enrolling finger $FINGER for $TARGET_USER"
 if [[ $SKIP_ENROLL -eq 1 ]]; then
-    info "Bỏ qua theo --skip-enroll."
+    info "Skipped via --skip-enroll."
 elif grep -q -- "$FINGER" <<<"$(fprintd_list_output)"; then
-    info "Ngón $FINGER đã được enroll từ trước, bỏ qua."
+    info "Finger $FINGER is already enrolled, skipping."
 else
-    echo "    >>> Hãy chạm ngón tay lên cảm biến vân tay, nhấc ra và đặt lại nhiều lần"
-    echo "    >>> cho đến khi enroll hoàn tất (thường khoảng 9 lần chạm)."
+    echo "    >>> Touch your finger on the fingerprint reader, lift it off, and touch again"
+    echo "    >>> repeatedly until enrollment completes (usually about 9 touches)."
     sudo timeout 180 fprintd-enroll -f "$FINGER" "$TARGET_USER" \
-        || die "Enroll thất bại/timeout. Chạy lại script (đã pair sẵn nên không cần reset) và chạm tay trong lúc chờ."
+        || die "Enrollment failed/timed out. Re-run this script (the device stays paired, no reset needed) and touch the reader while it waits."
 fi
 
-log "7/9 Kiểm tra verify bằng vân tay"
+log "7/9 Touch-to-verify test"
 if [[ $SKIP_VERIFY -eq 1 ]]; then
-    info "Bỏ qua theo --skip-verify."
+    info "Skipped via --skip-verify."
 elif [[ -t 0 ]]; then
-    read -r -p "    Nhấn Enter rồi chạm ngón $FINGER lên cảm biến để verify... " _ || true
+    read -r -p "    Press Enter, then touch the $FINGER finger on the reader to verify... " _ || true
     sudo timeout 60 fprintd-verify "$TARGET_USER" \
-        || info "Verify chưa khớp — không sao, enroll vẫn giữ nguyên; thử lại bằng ./verify.sh."
+        || info "Verification did not match — enrollment is kept; retry anytime with ./verify.sh."
 else
-    info "Không phải terminal tương tác, bỏ qua verify (dùng ./verify.sh sau)."
+    info "Not an interactive terminal, skipping verify (use ./verify.sh later)."
 fi
 
-log "8/9 Cấu hình PAM (sudo / sddm / login)"
+log "8/9 Configuring PAM (sudo / sddm / login)"
 if [[ $SKIP_PAM -eq 1 ]]; then
-    info "Bỏ qua theo --skip-pam."
+    info "Skipped via --skip-pam."
 else
     sudo_run python3 "$SCRIPT_DIR/patches/patch_pam.py"
 fi
 
-log "9/9 Bật service hỗ trợ"
+log "9/9 Enabling helper services"
 sudo_run systemctl enable python3-validity python3-validity-suspend-hotfix \
     open-fprintd-resume open-fprintd-suspend
 
-log "Hoàn tất"
+log "Done"
 fprintd-list "$TARGET_USER" || true
 cat <<EOF
 
-Khuyến nghị:
-  - Chạy ./verify.sh để kiểm tra lại toàn bộ (verify + sudo bằng vân tay).
-  - Nên khởi động lại máy một lần để chắc chắn pairing sống sót qua reboot.
-  - Đổi mật khẩu sudo nếu bạn từng chia sẻ nó trong chat/log.
-  - Xem README.md, mục "Khắc phục sự cố" nếu gặp lỗi khi dùng.
+Recommendations:
+  - Run ./verify.sh to re-check everything (verify + sudo by fingerprint).
+  - Reboot once to confirm the pairing survives a reboot.
+  - Change your sudo password if you ever shared it in a chat or log.
+  - See README.md, "Troubleshooting", if anything misbehaves later.
 EOF

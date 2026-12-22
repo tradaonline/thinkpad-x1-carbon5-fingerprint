@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Vá lỗi re-select USB configuration trong validitysensor/usb.py.
+"""Patch the USB re-configuration bug in validitysensor/usb.py.
 
-Áp dụng phần "usb" của uunicorn/python-validity PR #294: gọi
-dev.set_configuration() trên thiết bị đã có configuration sẽ reset
-data toggle phía host nhưng không reset phía sensor, khiến các
-lệnh/response bị rơi ngẫu nhiên (timeout, 0404/0401) cho tới lần
-power-cycle kế tiếp. Chỉ chọn configuration khi thiết bị chưa có.
+Applies the "usb" half of uunicorn/python-validity PR #294: calling
+dev.set_configuration() on an already-configured device resets the
+host-side data toggles without resetting the sensor's, so commands
+and responses get dropped randomly (timeouts, 0404/0401) until the
+next power cycle. Only select the configuration when the device
+does not have one yet.
 
-Chạy bằng root:  sudo python3 patches/patch_usb.py
-Idempotent: chạy lại không sửa trùng.
+Run as root:  sudo python3 patches/patch_usb.py
+Idempotent: re-running makes no changes.
 """
 
 import glob
@@ -47,8 +48,8 @@ def find_usb_py() -> pathlib.Path:
     )
     if not candidates:
         raise SystemExit(
-            "Không tìm thấy validitysensor/usb.py. "
-            "python-validity đã được cài chưa? (yay -S python-validity)"
+            "validitysensor/usb.py not found. "
+            "Is python-validity installed? (yay -S python-validity)"
         )
     return pathlib.Path(candidates[-1])
 
@@ -57,16 +58,16 @@ def main() -> int:
     path = find_usb_py()
     text = path.read_text()
     if "get_active_configuration" in text:
-        print(f"{path}: đã được vá từ trước, bỏ qua.")
+        print(f"{path}: already patched, skipping.")
         return 0
     if OLD not in text:
-        print(f"{path}: không khớp mẫu cần vá, dừng.", file=sys.stderr)
+        print(f"{path}: expected code block not found, aborting.", file=sys.stderr)
         return 1
     if not path.stat().st_mode & 0o200:
-        print("File không ghi được, hãy chạy bằng sudo.", file=sys.stderr)
+        print("File is not writable; run this with sudo.", file=sys.stderr)
         return 1
     path.write_text(text.replace(OLD, NEW, 1))
-    print(f"{path}: đã vá.")
+    print(f"{path}: patched.")
     for pyc in glob.glob(str(path.parent / "__pycache__" / "usb*.pyc")):
         pathlib.Path(pyc).unlink(missing_ok=True)
     return 0
